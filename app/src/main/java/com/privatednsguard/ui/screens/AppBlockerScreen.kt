@@ -1,7 +1,7 @@
 package com.privatednsguard.ui.screens
 
 import android.content.Intent
-import android.provider.Settings
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -24,11 +24,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -70,6 +70,7 @@ import com.privatednsguard.data.model.AppListFilter
 import com.privatednsguard.data.model.InstalledAppInfo
 import com.privatednsguard.data.repository.AppBlockerRepository
 import com.privatednsguard.data.security.SecurityManager
+import com.privatednsguard.shizuku.ShizukuManager
 import com.privatednsguard.ui.components.ActionBannerCard
 import com.privatednsguard.ui.components.GuardDimens
 import com.privatednsguard.ui.components.GuardSwitch
@@ -82,6 +83,7 @@ import com.privatednsguard.ui.theme.DarkBorder
 import com.privatednsguard.ui.theme.DarkSurface
 import com.privatednsguard.ui.theme.DarkSurfaceElevated
 import com.privatednsguard.ui.theme.GuardAmber
+import com.privatednsguard.ui.theme.GuardBlue
 import com.privatednsguard.ui.theme.GuardGreen
 import com.privatednsguard.ui.theme.GuardRed
 import com.privatednsguard.ui.theme.OnAccent
@@ -92,7 +94,6 @@ import com.privatednsguard.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
 
 private sealed class PendingPinAction {
-    data object DisableBlocker : PendingPinAction()
     data class UnblockApp(val app: InstalledAppInfo) : PendingPinAction()
     data object ClearAllBlocks : PendingPinAction()
 }
@@ -105,9 +106,16 @@ fun AppBlockerScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val state by repository.blockerState.collectAsState()
+    val shizukuRunningFlow by ShizukuManager.isBinderReceived.collectAsState()
+    val shizukuPermFlow by ShizukuManager.hasPermission.collectAsState()
+
+    val isShizukuRunning = state.isShizukuRunning || shizukuRunningFlow || ShizukuManager.isShizukuRunning()
+    val isShizukuAuthorized = state.isShizukuAuthorized || shizukuPermFlow || ShizukuManager.hasShizukuPermission()
+    val isShizukuReady = isShizukuRunning && isShizukuAuthorized
 
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var isLoadingApps by remember { mutableStateOf(true) }
+    var isApplyingChange by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(AppListFilter.ALL) }
     var pendingPinAction by remember { mutableStateOf<PendingPinAction?>(null) }
@@ -115,9 +123,44 @@ fun AppBlockerScreen(
     fun reloadApps() {
         coroutineScope.launch {
             isLoadingApps = true
+            ShizukuManager.checkAndUpdate()
             repository.refreshState()
             installedApps = repository.loadInstalledApps()
             isLoadingApps = false
+        }
+    }
+
+    fun executeBlock(app: InstalledAppInfo) {
+        if (!isShizukuReady) {
+            Toast.makeText(context, "Start & authorize Shizuku first to suspend apps.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        coroutineScope.launch {
+            isApplyingChange = true
+            val result = repository.blockApp(app.packageName)
+            isApplyingChange = false
+            if (result.isSuccess) {
+                Toast.makeText(context, "${app.appName} suspended by Android OS", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, result.exceptionOrNull()?.message ?: "Failed to block ${app.appName}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun executeUnblock(app: InstalledAppInfo) {
+        if (!isShizukuReady) {
+            Toast.makeText(context, "Start & authorize Shizuku first to unblock apps.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        coroutineScope.launch {
+            isApplyingChange = true
+            val result = repository.unblockApp(app.packageName)
+            isApplyingChange = false
+            if (result.isSuccess) {
+                Toast.makeText(context, "${app.appName} unblocked", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, result.exceptionOrNull()?.message ?: "Failed to unblock ${app.appName}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -143,14 +186,17 @@ fun AppBlockerScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(
+            horizontal = GuardDimens.ScreenHorizontalPadding,
+            vertical = GuardDimens.ScreenVerticalPadding
+        ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Header
         item(key = "header") {
             ScreenHeader(
                 title = "App Blocker",
-                subtitle = "Block social media or any installed app.",
+                subtitle = "OS-level app suspend via Shizuku — zero Accessibility permission.",
                 trailing = {
                     IconButton(onClick = { reloadApps() }) {
                         Icon(
@@ -163,37 +209,44 @@ fun AppBlockerScreen(
             )
         }
 
-        // Accessibility Service Setup Banner
-        item(key = "accessibility_banner") {
-            AnimatedVisibility(visible = !state.isAccessibilityServiceEnabled) {
+        // Shizuku Readiness Banner (only shown when Shizuku isn't ready to make changes)
+        item(key = "shizuku_banner") {
+            AnimatedVisibility(visible = !isShizukuReady) {
                 ActionBannerCard(
-                    icon = Icons.Default.AccessibilityNew,
-                    accentColor = GuardAmber,
-                    title = "Enable App Blocker Service",
-                    description = "Tap to open Android Accessibility Settings and enable 'PrivateDNS Guard App Blocker'. Persists across reboots without Shizuku.",
+                    icon = Icons.Default.FlashOn,
+                    accentColor = if (isShizukuRunning) GuardAmber else GuardBlue,
+                    title = if (isShizukuRunning) "Authorize Shizuku" else "Start Shizuku to Edit Blocks",
+                    description = if (isShizukuRunning) {
+                        "Tap to allow PrivateDNS Guard to suspend/unsuspend apps via Shizuku."
+                    } else {
+                        "Already-blocked apps stay locked natively across reboots. Open Shizuku only when adding or removing blocks."
+                    },
                     onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            Toast.makeText(
-                                context,
-                                "Enable 'PrivateDNS Guard App Blocker' in Installed Services",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        } catch (_: Throwable) {
-                            Toast.makeText(context, "Unable to open Accessibility Settings", Toast.LENGTH_SHORT).show()
+                        if (isShizukuRunning) {
+                            ShizukuManager.requestShizukuPermission()
+                        } else {
+                            val launchIntent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                            if (launchIntent != null) {
+                                context.startActivity(launchIntent)
+                            } else {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/")))
+                                } catch (_: Throwable) {
+                                    Toast.makeText(context, "Shizuku app is not installed.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         }
                     }
                 )
             }
         }
 
-        // Master App Blocker Control Card
-        item(key = "master_card") {
-            val isFullyActive = state.isBlockerEnabled && state.isAccessibilityServiceEnabled
+        // OS-Level App Blocker Summary Card
+        item(key = "summary_card") {
             SectionCard(
                 borderColor = when {
-                    isFullyActive -> GuardGreen.copy(alpha = 0.6f)
-                    state.isBlockerEnabled -> GuardAmber.copy(alpha = 0.6f)
+                    state.blockedPackages.isNotEmpty() -> GuardGreen.copy(alpha = 0.6f)
+                    isShizukuReady -> DarkBorder
                     else -> DarkBorder
                 }
             ) {
@@ -209,63 +262,67 @@ fun AppBlockerScreen(
                         Icon(
                             imageVector = Icons.Default.Block,
                             contentDescription = null,
-                            tint = when {
-                                isFullyActive -> GuardGreen
-                                state.isBlockerEnabled -> GuardAmber
-                                else -> TextMuted
-                            },
+                            tint = if (state.blockedPackages.isNotEmpty()) GuardGreen else TextMuted,
                             modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
-                                text = "App Blocking Protection",
+                                text = "OS-Level App Suspend",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = TextPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
                             Text(
-                                text = when {
-                                    isFullyActive -> "${state.blockedPackages.size} apps blocked • ${state.blockedLaunchCount} blocked launches"
-                                    state.isBlockerEnabled -> "Waiting for Accessibility Service"
-                                    else -> "App blocker is paused"
-                                },
+                                text = "${state.blockedPackages.size} app(s) suspended • 0% battery • Bank-app safe",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = when {
-                                    isFullyActive -> GuardGreen
-                                    state.isBlockerEnabled -> GuardAmber
-                                    else -> TextMuted
-                                }
+                                color = if (state.blockedPackages.isNotEmpty()) GuardGreen else TextSecondary
                             )
                         }
                     }
 
-                    GuardSwitch(
-                        checked = state.isBlockerEnabled,
-                        onCheckedChange = { willEnable ->
-                            if (willEnable) {
-                                repository.setBlockerEnabled(true)
-                            } else if (securityManager.isPinSet()) {
-                                pendingPinAction = PendingPinAction.DisableBlocker
-                            } else {
-                                repository.setBlockerEnabled(false)
-                            }
-                        }
+                    StatusPill(
+                        text = if (isShizukuReady) "Shizuku OK" else "Locked OS",
+                        color = if (isShizukuReady) GuardGreen else GuardBlue
                     )
+                }
+
+                if (isApplyingChange) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = GuardGreen,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Applying OS suspension change...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
                 }
 
                 if (state.blockedPackages.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = {
-                            if (securityManager.isPinSet()) {
+                            if (!isShizukuReady) {
+                                Toast.makeText(context, "Start & authorize Shizuku first to unblock apps.", Toast.LENGTH_SHORT).show()
+                            } else if (securityManager.isPinSet()) {
                                 pendingPinAction = PendingPinAction.ClearAllBlocks
                             } else {
-                                repository.clearAllBlockedApps()
-                                Toast.makeText(context, "All apps unblocked", Toast.LENGTH_SHORT).show()
+                                coroutineScope.launch {
+                                    isApplyingChange = true
+                                    val res = repository.clearAllBlockedApps()
+                                    isApplyingChange = false
+                                    if (res.isSuccess) {
+                                        Toast.makeText(context, "All apps unblocked", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, res.exceptionOrNull()?.message ?: "Failed to unblock", Toast.LENGTH_LONG).show()
+                                    }
+                                }
                             }
                         },
+                        enabled = !isApplyingChange,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(44.dp),
@@ -316,7 +373,7 @@ fun AppBlockerScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "One-tap block for all prominent social apps installed on this device.",
+                        text = "One-tap OS-level suspend for all prominent social apps installed on this device.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary,
                         fontSize = 13.sp
@@ -327,13 +384,30 @@ fun AppBlockerScreen(
                     if (unblockedSocialApps.isNotEmpty()) {
                         Button(
                             onClick = {
-                                repository.blockMultipleApps(unblockedSocialApps.map { it.packageName })
-                                Toast.makeText(
-                                    context,
-                                    "Blocked ${unblockedSocialApps.size} social media apps!",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                if (!isShizukuReady) {
+                                    Toast.makeText(context, "Start & authorize Shizuku first to block apps.", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
+                                coroutineScope.launch {
+                                    isApplyingChange = true
+                                    val res = repository.blockMultipleApps(unblockedSocialApps.map { it.packageName })
+                                    isApplyingChange = false
+                                    if (res.isSuccess) {
+                                        Toast.makeText(
+                                            context,
+                                            "Suspended ${res.getOrDefault(0)} social media apps!",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            res.exceptionOrNull()?.message ?: "Failed to suspend apps",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
                             },
+                            enabled = !isApplyingChange,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(46.dp),
@@ -357,7 +431,7 @@ fun AppBlockerScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "All detected social media apps are blocked",
+                                text = "All detected social media apps are suspended",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = GuardGreen,
                                 fontWeight = FontWeight.SemiBold
@@ -417,11 +491,6 @@ fun AppBlockerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AppListFilter.entries.forEach { filter ->
-                        val shortLabel = when (filter) {
-                            AppListFilter.ALL -> "All"
-                            AppListFilter.SOCIAL -> "Social"
-                            AppListFilter.BLOCKED -> "Blocked"
-                        }
                         val count = when (filter) {
                             AppListFilter.ALL -> installedApps.size
                             AppListFilter.SOCIAL -> installedSocialApps.size
@@ -433,7 +502,7 @@ fun AppBlockerScreen(
                             onClick = { selectedFilter = filter },
                             label = {
                                 Text(
-                                    text = "$shortLabel ($count)",
+                                    text = "${filter.label} ($count)",
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     maxLines = 1
@@ -484,7 +553,7 @@ fun AppBlockerScreen(
                     Text(
                         text = when {
                             searchQuery.isNotBlank() -> "No apps match \"$searchQuery\"."
-                            selectedFilter == AppListFilter.BLOCKED -> "No apps blocked yet. Toggle any app below to block it."
+                            selectedFilter == AppListFilter.BLOCKED -> "No apps suspended yet. Toggle any app below to block it."
                             selectedFilter == AppListFilter.SOCIAL -> "No prominent social media apps detected on this device."
                             else -> "No launchable apps found."
                         },
@@ -500,12 +569,15 @@ fun AppBlockerScreen(
                     app = app,
                     isBlocked = isBlocked,
                     onToggleBlock = { shouldBlock ->
+                        if (isApplyingChange) return@InstalledAppRow
                         if (shouldBlock) {
-                            repository.blockApp(app.packageName)
+                            executeBlock(app)
+                        } else if (!isShizukuReady) {
+                            Toast.makeText(context, "Start & authorize Shizuku first to unblock apps.", Toast.LENGTH_SHORT).show()
                         } else if (securityManager.isPinSet()) {
                             pendingPinAction = PendingPinAction.UnblockApp(app)
                         } else {
-                            repository.unblockApp(app.packageName)
+                            executeUnblock(app)
                         }
                     }
                 )
@@ -513,16 +585,14 @@ fun AppBlockerScreen(
         }
     }
 
-    // Master PIN Verification Dialog for unblocking / disabling
+    // Master PIN Verification Dialog for unblocking
     val activePinAction = pendingPinAction
     if (activePinAction != null) {
         val (title, subtitle) = when (activePinAction) {
-            is PendingPinAction.DisableBlocker ->
-                "Disable App Blocker" to "Enter PIN to pause app blocking protection"
             is PendingPinAction.UnblockApp ->
-                "Unblock ${activePinAction.app.appName}" to "Enter PIN to allow launching ${activePinAction.app.appName}"
+                "Unblock ${activePinAction.app.appName}" to "Enter PIN to unsuspend ${activePinAction.app.appName}"
             is PendingPinAction.ClearAllBlocks ->
-                "Unblock All Apps" to "Enter PIN to remove all apps from the block list"
+                "Unblock All Apps" to "Enter PIN to unsuspend all blocked apps"
         }
 
         PinAuthDialog(
@@ -531,11 +601,18 @@ fun AppBlockerScreen(
             securityManager = securityManager,
             onSuccess = {
                 when (activePinAction) {
-                    is PendingPinAction.DisableBlocker -> repository.setBlockerEnabled(false)
-                    is PendingPinAction.UnblockApp -> repository.unblockApp(activePinAction.app.packageName)
+                    is PendingPinAction.UnblockApp -> executeUnblock(activePinAction.app)
                     is PendingPinAction.ClearAllBlocks -> {
-                        repository.clearAllBlockedApps()
-                        Toast.makeText(context, "All apps unblocked", Toast.LENGTH_SHORT).show()
+                        coroutineScope.launch {
+                            isApplyingChange = true
+                            val res = repository.clearAllBlockedApps()
+                            isApplyingChange = false
+                            if (res.isSuccess) {
+                                Toast.makeText(context, "All apps unblocked", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, res.exceptionOrNull()?.message ?: "Failed to unblock", Toast.LENGTH_LONG).show()
+                            }
+                        }
                     }
                 }
                 pendingPinAction = null

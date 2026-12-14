@@ -102,16 +102,17 @@ object ShizukuManager {
         }
     }
 
-    suspend fun grantWriteSecureSettings(packageName: String): Result<String> = withContext(Dispatchers.IO) {
+    private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._]+$")
+
+    private fun runShizukuShellCommand(cmd: String): Result<String> {
         if (!isShizukuRunning()) {
-            return@withContext Result.failure(IllegalStateException("Shizuku service is not running. Please start Shizuku first."))
+            return Result.failure(IllegalStateException("Shizuku service is not running. Please start Shizuku first."))
         }
         if (!hasShizukuPermission()) {
-            return@withContext Result.failure(IllegalStateException("PrivateDNS Guard does not have Shizuku permission yet."))
+            return Result.failure(IllegalStateException("PrivateDNS Guard does not have Shizuku permission yet."))
         }
 
-        try {
-            val cmd = "pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
+        return try {
             val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
                 Array<String>::class.java,
@@ -124,12 +125,74 @@ object ShizukuManager {
             val exitCode = process.waitFor()
 
             if (exitCode == 0) {
-                Result.success("Permission successfully granted via Shizuku!")
+                Result.success(output.trim())
             } else {
-                Result.failure(RuntimeException("Failed to grant permission (exit code $exitCode): $error $output"))
+                Result.failure(RuntimeException("Command failed (exit $exitCode): ${error.ifBlank { output }.trim()}"))
             }
         } catch (e: Throwable) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun grantWriteSecureSettings(packageName: String): Result<String> = withContext(Dispatchers.IO) {
+        if (!PACKAGE_NAME_REGEX.matches(packageName)) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid package name"))
+        }
+        runShizukuShellCommand("pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
+            .map { "Permission successfully granted via Shizuku!" }
+    }
+
+    /**
+     * Suspends one or more packages at the Android OS level using `pm suspend --user 0`.
+     * Suspended apps stay blocked across reboots and OEM kills with zero Accessibility or Overlay permissions.
+     */
+    suspend fun suspendPackages(packages: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+        setPackagesSuspended(packages, suspend = true)
+    }
+
+    /**
+     * Unsuspends one or more packages at the Android OS level using `pm unsuspend --user 0`.
+     */
+    suspend fun unsuspendPackages(packages: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+        setPackagesSuspended(packages, suspend = false)
+    }
+
+    private fun setPackagesSuspended(packages: Collection<String>, suspend: Boolean): Result<Int> {
+        val validPackages = packages.filter { PACKAGE_NAME_REGEX.matches(it) }.distinct()
+        if (validPackages.isEmpty()) return Result.success(0)
+
+        if (!isShizukuRunning()) {
+            return Result.failure(IllegalStateException("Shizuku is not running. Start Shizuku to modify blocked apps."))
+        }
+        if (!hasShizukuPermission()) {
+            return Result.failure(IllegalStateException("Authorize PrivateDNS Guard in Shizuku first."))
+        }
+
+        val action = if (suspend) "suspend" else "unsuspend"
+
+        // Fast path: batch suspend/unsuspend in one shell call
+        val batchCmd = "pm $action --user 0 ${validPackages.joinToString(" ")}"
+        val batchResult = runShizukuShellCommand(batchCmd)
+        if (batchResult.isSuccess) {
+            return Result.success(validPackages.size)
+        }
+
+        // Fallback: apply per-package so one incompatible package does not block the rest
+        var succeeded = 0
+        var lastError: Throwable? = null
+        for (pkg in validPackages) {
+            val single = runShizukuShellCommand("pm $action --user 0 $pkg")
+            if (single.isSuccess) {
+                succeeded++
+            } else {
+                lastError = single.exceptionOrNull()
+            }
+        }
+
+        return if (succeeded > 0) {
+            Result.success(succeeded)
+        } else {
+            Result.failure(lastError ?: RuntimeException("Failed to $action app(s)."))
         }
     }
 }

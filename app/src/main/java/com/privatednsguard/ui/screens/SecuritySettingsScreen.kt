@@ -520,7 +520,7 @@ fun SecuritySettingsScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = if (isHonorHuawei) "Honor / MagicOS 24/7 Setup" else "OEM Auto-Launch & Overlay",
+                        text = if (isHonorHuawei) "Honor / MagicOS 24/7 Setup" else "OEM Auto-Launch Setup",
                         style = MaterialTheme.typography.titleLarge,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold,
@@ -536,9 +536,9 @@ fun SecuritySettingsScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (isHonorHuawei) {
-                    "Honor MagicOS requires manual App Launch (Auto-launch, Secondary launch & Run in background), Lock in Recents (🔒), and Display Over Other Apps for 24/7 guard & App Blocker stability."
+                    "Honor MagicOS requires manual App Launch (Auto-launch, Secondary launch & Run in background) and Lock in Recents (🔒) for 24/7 DNS guard stability."
                 } else {
-                    "Configure OEM Auto-launch, Display Over Other Apps (for App Blocked screen), and disable 'Pause app activity if unused'."
+                    "Configure OEM Auto-launch and disable 'Pause app activity if unused' for reliable 24/7 monitoring."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
@@ -566,29 +566,6 @@ fun SecuritySettingsScreen(
             Spacer(modifier = Modifier.height(8.dp))
 
             OutlinedButton(
-                onClick = { OemReliabilityHelper.openOverlaySettings(context) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = if (state.canDrawOverlays) GuardGreen else TextPrimary
-                ),
-                border = BorderStroke(
-                    1.dp,
-                    if (state.canDrawOverlays) GuardGreen.copy(alpha = 0.5f) else DarkBorder
-                ),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(
-                    text = if (state.canDrawOverlays) "Display Over Other Apps Allowed ✓" else "Allow Display Over Other Apps",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            OutlinedButton(
                 onClick = { OemReliabilityHelper.openAppDetailsSettings(context) },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -598,7 +575,7 @@ fun SecuritySettingsScreen(
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text(
-                    text = "App Info (Restricted Settings & Unused Pause)",
+                    text = "App Info (Disable Unused App Pause)",
                     fontSize = 13.sp
                 )
             }

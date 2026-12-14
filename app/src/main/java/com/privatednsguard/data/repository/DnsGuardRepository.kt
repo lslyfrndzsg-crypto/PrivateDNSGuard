@@ -26,7 +26,6 @@ import com.privatednsguard.monitor.SnoozeClockValidator
 import com.privatednsguard.monitor.SystemDnsValues
 import com.privatednsguard.receiver.DnsAdminReceiver
 import com.privatednsguard.shizuku.ShizukuManager
-import com.privatednsguard.util.OemReliabilityHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -222,7 +221,6 @@ class DnsGuardRepository(private val context: Context) {
         } catch (_: Throwable) {
             true
         }
-        val overlaysAllowed = OemReliabilityHelper.canDrawOverlays(context)
 
         val lastCheckAt = prefs.getLong(KEY_LAST_CHECK_AT, 0L)
         val lastCheckMsg = prefs.getString(KEY_LAST_CHECK_MSG, "Not checked yet") ?: "Not checked yet"
@@ -245,7 +243,6 @@ class DnsGuardRepository(private val context: Context) {
                 isBatteryOptimizationIgnored = isBatteryOptimizationIgnored,
                 canScheduleExactAlarms = exactAlarmsAllowed,
                 areNotificationsEnabled = notificationsEnabled,
-                canDrawOverlays = overlaysAllowed,
                 isMonitorServiceRunning = monitorServiceRunning,
                 lastMonitorCheckAt = lastCheckAt,
                 lastMonitorResultMessage = lastCheckMsg,
@@ -615,28 +612,24 @@ class DnsGuardRepository(private val context: Context) {
     }
 
     /**
-     * Verifies App Blocker Accessibility Service is still alive whenever apps are actively blocked.
-     * Immediately notifies the user if an OEM (such as Honor MagicOS) killed or disabled it.
+     * Ultra-lightweight drift probe designed for the 1-second screen-on watchdog.
+     * Performs ZERO disk writes, ZERO Room queries, ZERO Shizuku pings, and ZERO notification IPC
+     * when Private DNS matches the target policy (Android's Settings.Global uses a shared-memory cache).
      */
-    fun checkAppBlockerServiceHealth() {
-        try {
-            val appBlockerRepo = AppBlockerRepository.getInstance(context)
-            appBlockerRepo.refreshState()
-            val blockerState = appBlockerRepo.blockerState.value
-            if (blockerState.isBlockerEnabled &&
-                blockerState.blockedPackages.isNotEmpty() &&
-                !blockerState.isAccessibilityServiceEnabled
-            ) {
-                DnsMonitorNotificationHelper.showAppBlockerDownNotification(
-                    context = context,
-                    blockedAppCount = blockerState.blockedPackages.size,
-                    forceNotify = false
-                )
-            } else {
-                DnsMonitorNotificationHelper.cancelAppBlockerDownNotification(context)
-            }
-        } catch (_: Throwable) {
-        }
+    fun hasLiveDnsDrift(): Boolean {
+        val state = _policyState.value
+        if (!state.isGuardEnabled) return false
+        if (state.snoozeRemainingSeconds > 0L && isSnoozed()) return false
+
+        val activeMode = readActiveSystemMode()
+        val activeSpecifier = readActiveSystemSpecifier()
+
+        return !DnsMonitorEngine.isPolicyMatch(
+            activeMode = activeMode,
+            activeSpecifier = activeSpecifier,
+            targetMode = state.targetMode,
+            targetSpecifier = state.targetSpecifier
+        )
     }
 
     suspend fun clearTamperLogs() = withContext(Dispatchers.IO) {

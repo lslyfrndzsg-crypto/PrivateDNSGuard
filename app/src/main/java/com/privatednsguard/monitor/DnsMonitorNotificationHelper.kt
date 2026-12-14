@@ -25,19 +25,16 @@ object DnsMonitorNotificationHelper {
     const val CHANNEL_ALERT_ID = "dns_guard_tamper_alert"
     const val CHANNEL_MANUAL_ACTION_ID = "dns_guard_manual_action"
     const val CHANNEL_GUARD_DOWN_ID = "dns_guard_service_down"
-    const val CHANNEL_APP_BLOCKER_DOWN_ID = "app_blocker_service_down"
 
     const val NOTIFICATION_STATUS_ID = 2001
     const val NOTIFICATION_ALERT_ID = 2002
     const val NOTIFICATION_MANUAL_ACTION_ID = 2003
     const val NOTIFICATION_GUARD_DOWN_ID = 2004
-    const val NOTIFICATION_APP_BLOCKER_DOWN_ID = 2005
 
     private const val PREFS_ALERT_DEDUP = "dns_monitor_alert_dedup"
     private const val KEY_LAST_MANUAL_KEY = "last_manual_key"
     private const val KEY_LAST_MANUAL_AT = "last_manual_at"
     private const val KEY_LAST_GUARD_DOWN_AT = "last_guard_down_at"
-    private const val KEY_LAST_APP_BLOCKER_DOWN_AT = "last_app_blocker_down_at"
     private const val MANUAL_ALERT_COOLDOWN_MS = 15 * 60 * 1000L // Re-remind every 15 min if unresolved
 
     fun ensureChannels(context: Context) {
@@ -83,21 +80,10 @@ object DnsMonitorNotificationHelper {
                 setShowBadge(true)
             }
 
-            val appBlockerDownChannel = NotificationChannel(
-                CHANNEL_APP_BLOCKER_DOWN_ID,
-                "App Blocker Service Alerts",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Immediate alerts if Android or OEM kills the App Blocker Accessibility Service"
-                enableVibration(true)
-                setShowBadge(true)
-            }
-
             nm.createNotificationChannel(statusChannel)
             nm.createNotificationChannel(alertChannel)
             nm.createNotificationChannel(manualActionChannel)
             nm.createNotificationChannel(guardDownChannel)
-            nm.createNotificationChannel(appBlockerDownChannel)
         }
     }
 
@@ -402,101 +388,6 @@ object DnsMonitorNotificationHelper {
             context.getSharedPreferences(PREFS_ALERT_DEDUP, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_LAST_GUARD_DOWN_AT)
-                .apply()
-        } catch (_: Throwable) {
-        }
-    }
-
-    /**
-     * Alerts the user immediately if the App Blocker Accessibility Service is turned off
-     * or killed by an OEM (such as Honor MagicOS) while apps are actively blocked.
-     */
-    fun showAppBlockerDownNotification(
-        context: Context,
-        blockedAppCount: Int,
-        forceNotify: Boolean = false
-    ) {
-        ensureChannels(context)
-
-        val dedupPrefs = context.getSharedPreferences(PREFS_ALERT_DEDUP, Context.MODE_PRIVATE)
-        val lastAt = dedupPrefs.getLong(KEY_LAST_APP_BLOCKER_DOWN_AT, 0L)
-        val now = System.currentTimeMillis()
-        if (!forceNotify && (now - lastAt) < MANUAL_ALERT_COOLDOWN_MS) {
-            return
-        }
-
-        dedupPrefs.edit()
-            .putLong(KEY_LAST_APP_BLOCKER_DOWN_AT, now)
-            .apply()
-
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        val accessibilityIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        val pendingAccessibility = PendingIntent.getActivity(
-            context,
-            6,
-            accessibilityIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingOpenApp = PendingIntent.getActivity(
-            context,
-            7,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val soundEnabled = try {
-            SecurityManager(context).isAlertSoundEnabled()
-        } catch (_: Throwable) {
-            true
-        }
-
-        val fullMessage = "App Blocker Accessibility Service was stopped while $blockedAppCount app(s) are blocked. " +
-                "Tap 'Enable Service' to re-enable PrivateDNS Guard App Blocker."
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_APP_BLOCKER_DOWN_ID)
-            .setContentTitle("App Blocker Service Is Down!")
-            .setContentText("Tap 'Enable Service' to resume blocking $blockedAppCount app(s).")
-            .setStyle(NotificationCompat.BigTextStyle().bigText(fullMessage))
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentIntent(pendingAccessibility)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ERROR)
-            .addAction(
-                R.drawable.ic_launcher_foreground,
-                "Enable Service",
-                pendingAccessibility
-            )
-            .addAction(
-                R.drawable.ic_launcher_foreground,
-                "Open App",
-                pendingOpenApp
-            )
-
-        if (soundEnabled) {
-            builder.setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
-        }
-
-        try {
-            nm.notify(NOTIFICATION_APP_BLOCKER_DOWN_ID, builder.build())
-        } catch (_: Throwable) {
-        }
-    }
-
-    fun cancelAppBlockerDownNotification(context: Context) {
-        try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIFICATION_APP_BLOCKER_DOWN_ID)
-            context.getSharedPreferences(PREFS_ALERT_DEDUP, Context.MODE_PRIVATE)
-                .edit()
-                .remove(KEY_LAST_APP_BLOCKER_DOWN_AT)
                 .apply()
         } catch (_: Throwable) {
         }

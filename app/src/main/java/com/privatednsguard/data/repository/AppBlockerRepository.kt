@@ -1,18 +1,16 @@
 package com.privatednsguard.data.repository
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
-import android.text.TextUtils
 import com.privatednsguard.blocker.AppBlockerEngine
 import com.privatednsguard.data.model.AppBlockerState
 import com.privatednsguard.data.model.InstalledAppInfo
 import com.privatednsguard.data.model.ProminentSocialApps
-import com.privatednsguard.service.AppBlockerAccessibilityService
+import com.privatednsguard.shizuku.ShizukuManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +18,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
+/**
+ * Manages OS-level app blocking using Shizuku (`pm suspend` / `pm unsuspend`).
+ *
+ * Zero Accessibility Service and zero Overlay (`SYSTEM_ALERT_WINDOW`) permissions are used,
+ * keeping banking and financial apps 100% compatible while ensuring blocked apps remain
+ * natively suspended by Android across reboots and OEM task killers with 0% battery overhead.
+ */
 class AppBlockerRepository(private val context: Context) {
 
     private val prefs: SharedPreferences =
@@ -30,11 +35,7 @@ class AppBlockerRepository(private val context: Context) {
 
     companion object {
         private const val PREFS_NAME = "app_blocker_policy"
-        private const val KEY_BLOCKER_ENABLED = "key_blocker_enabled"
         private const val KEY_BLOCKED_PACKAGES = "key_blocked_packages"
-        private const val KEY_BLOCKED_LAUNCH_COUNT = "key_blocked_launch_count"
-        private const val KEY_LAST_BLOCKED_APP = "key_last_blocked_app"
-        private const val KEY_LAST_BLOCKED_AT = "key_last_blocked_at"
 
         @Volatile
         private var INSTANCE: AppBlockerRepository? = null
@@ -52,111 +53,21 @@ class AppBlockerRepository(private val context: Context) {
         refreshState()
     }
 
-    fun isAccessibilityServiceEnabled(): Boolean {
-        if (AppBlockerAccessibilityService.isConnected) return true
-
-        return try {
-            val expectedComponent = ComponentName(context, AppBlockerAccessibilityService::class.java)
-            val enabledServices = Settings.Secure.getString(
-                context.contentResolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-            ) ?: return false
-
-            val splitter = TextUtils.SimpleStringSplitter(':')
-            splitter.setString(enabledServices)
-            while (splitter.hasNext()) {
-                val entry = splitter.next()
-                val parsed = ComponentName.unflattenFromString(entry)
-                if (parsed != null && parsed == expectedComponent) {
-                    return true
-                }
-            }
-            false
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
     fun refreshState() {
-        val isEnabled = prefs.getBoolean(KEY_BLOCKER_ENABLED, false)
-        val blocked = prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet())?.toSet() ?: emptySet()
-        val count = prefs.getInt(KEY_BLOCKED_LAUNCH_COUNT, 0)
-        val lastApp = prefs.getString(KEY_LAST_BLOCKED_APP, null)
-        val lastAt = prefs.getLong(KEY_LAST_BLOCKED_AT, 0L)
-        val accessibilityEnabled = isAccessibilityServiceEnabled()
+        val shizukuRunning = ShizukuManager.isShizukuRunning()
+        val shizukuAuthorized = ShizukuManager.hasShizukuPermission()
+        val savedBlocked = prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet())?.toSet() ?: emptySet()
 
         _blockerState.update {
             it.copy(
-                isBlockerEnabled = isEnabled,
-                isAccessibilityServiceEnabled = accessibilityEnabled,
-                blockedPackages = blocked,
-                blockedLaunchCount = count,
-                lastBlockedAppName = lastApp,
-                lastBlockedAt = lastAt
+                isShizukuRunning = shizukuRunning,
+                isShizukuAuthorized = shizukuAuthorized,
+                blockedPackages = savedBlocked
             )
         }
     }
 
-    fun setBlockerEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BLOCKER_ENABLED, enabled).commit()
-        if (!enabled) {
-            com.privatednsguard.monitor.DnsMonitorNotificationHelper.cancelAppBlockerDownNotification(context)
-        }
-        refreshState()
-    }
-
-    fun blockApp(packageName: String) {
-        if (AppBlockerEngine.isProtectedSystemPackage(packageName, context.packageName)) return
-        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
-        val wasEmpty = current.isEmpty()
-        current.add(packageName)
-
-        val editor = prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, current)
-        if (wasEmpty && !prefs.getBoolean(KEY_BLOCKER_ENABLED, false)) {
-            editor.putBoolean(KEY_BLOCKER_ENABLED, true)
-        }
-        editor.commit()
-        refreshState()
-    }
-
-    fun unblockApp(packageName: String) {
-        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
-        current.remove(packageName)
-        prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, current).commit()
-        refreshState()
-    }
-
-    fun blockMultipleApps(packages: Collection<String>) {
-        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
-        packages.forEach { pkg ->
-            if (!AppBlockerEngine.isProtectedSystemPackage(pkg, context.packageName)) {
-                current.add(pkg)
-            }
-        }
-        val editor = prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, current)
-        if (current.isNotEmpty() && !prefs.getBoolean(KEY_BLOCKER_ENABLED, false)) {
-            editor.putBoolean(KEY_BLOCKER_ENABLED, true)
-        }
-        editor.commit()
-        refreshState()
-    }
-
-    fun clearAllBlockedApps() {
-        prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, emptySet()).commit()
-        refreshState()
-    }
-
-    fun recordBlockedAttempt(appName: String) {
-        val newCount = prefs.getInt(KEY_BLOCKED_LAUNCH_COUNT, 0) + 1
-        prefs.edit()
-            .putInt(KEY_BLOCKED_LAUNCH_COUNT, newCount)
-            .putString(KEY_LAST_BLOCKED_APP, appName)
-            .putLong(KEY_LAST_BLOCKED_AT, System.currentTimeMillis())
-            .apply()
-        refreshState()
-    }
-
-    fun resolveAppName(packageName: String): String {
+    fun isPackageSuspendedBySystem(packageName: String): Boolean {
         return try {
             val pm = context.packageManager
             val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -165,10 +76,107 @@ class AppBlockerRepository(private val context: Context) {
                 @Suppress("DEPRECATION")
                 pm.getApplicationInfo(packageName, 0)
             }
-            pm.getApplicationLabel(appInfo)?.toString()?.takeIf { it.isNotBlank() } ?: packageName
+            (appInfo.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
         } catch (_: Throwable) {
-            packageName
+            false
         }
+    }
+
+    suspend fun blockApp(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!AppBlockerEngine.isValidPackageName(packageName) ||
+            AppBlockerEngine.isProtectedSystemPackage(packageName, context.packageName)
+        ) {
+            return@withContext Result.failure(IllegalArgumentException("This system app cannot be blocked."))
+        }
+
+        val res = ShizukuManager.suspendPackages(listOf(packageName))
+        if (res.isFailure) {
+            refreshState()
+            return@withContext Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to block app."))
+        }
+
+        // Verify Android OS actually suspended the package (pm suspend can exit 0 even when refusing a protected app)
+        if (!isPackageSuspendedBySystem(packageName)) {
+            refreshState()
+            return@withContext Result.failure(IllegalStateException("Android did not suspend this app (it may be protected by the OS)."))
+        }
+
+        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
+        current.add(packageName)
+        prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, current).commit()
+        refreshState()
+        Result.success(Unit)
+    }
+
+    suspend fun unblockApp(packageName: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val res = ShizukuManager.unsuspendPackages(listOf(packageName))
+        if (res.isFailure) {
+            refreshState()
+            return@withContext Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to unblock app."))
+        }
+
+        if (isPackageSuspendedBySystem(packageName)) {
+            refreshState()
+            return@withContext Result.failure(IllegalStateException("App is still suspended by Android (check Digital Wellbeing / Parental Controls)."))
+        }
+
+        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
+        current.remove(packageName)
+        prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, current).commit()
+        refreshState()
+        Result.success(Unit)
+    }
+
+    suspend fun blockMultipleApps(packages: Collection<String>): Result<Int> = withContext(Dispatchers.IO) {
+        val allowed = packages.filter {
+            AppBlockerEngine.isValidPackageName(it) &&
+                    !AppBlockerEngine.isProtectedSystemPackage(it, context.packageName)
+        }.distinct()
+
+        if (allowed.isEmpty()) return@withContext Result.success(0)
+
+        val res = ShizukuManager.suspendPackages(allowed)
+        if (res.isFailure) {
+            refreshState()
+            return@withContext res
+        }
+
+        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
+        var newlySuspended = 0
+        for (pkg in allowed) {
+            if (isPackageSuspendedBySystem(pkg)) {
+                if (current.add(pkg)) {
+                    newlySuspended++
+                }
+            }
+        }
+        prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, current).commit()
+        refreshState()
+        if (newlySuspended > 0) {
+            Result.success(newlySuspended)
+        } else {
+            Result.failure(IllegalStateException("Android did not suspend the selected apps."))
+        }
+    }
+
+    suspend fun clearAllBlockedApps(): Result<Unit> = withContext(Dispatchers.IO) {
+        val current = HashSet(prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
+        if (current.isEmpty()) {
+            refreshState()
+            return@withContext Result.success(Unit)
+        }
+
+        val res = ShizukuManager.unsuspendPackages(current)
+        if (res.isFailure) {
+            refreshState()
+            return@withContext Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to unblock apps."))
+        }
+
+        // Keep only any package that somehow remained suspended
+        val remaining = current.filter { isPackageSuspendedBySystem(it) }.toSet()
+        prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, remaining).commit()
+        refreshState()
+        Result.success(Unit)
     }
 
     suspend fun loadInstalledApps(): List<InstalledAppInfo> = withContext(Dispatchers.IO) {
@@ -195,12 +203,19 @@ class AppBlockerRepository(private val context: Context) {
 
         val seen = HashSet<String>()
         val result = ArrayList<InstalledAppInfo>()
+        val liveSuspended = HashSet<String>()
 
         for (info in resolveInfos) {
             val pkg = info.activityInfo?.packageName ?: continue
             if (!seen.add(pkg)) continue
             if (AppBlockerEngine.isProtectedSystemPackage(pkg, context.packageName)) continue
             if (launcherPackages.contains(pkg)) continue
+
+            val appInfo = info.activityInfo?.applicationInfo
+            val isSuspended = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
+            if (isSuspended) {
+                liveSuspended.add(pkg)
+            }
 
             val label = try {
                 info.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
@@ -212,9 +227,16 @@ class AppBlockerRepository(private val context: Context) {
                 InstalledAppInfo(
                     packageName = pkg,
                     appName = label,
-                    isSocialMedia = ProminentSocialApps.isSocialMedia(pkg)
+                    isSocialMedia = ProminentSocialApps.isSocialMedia(pkg),
+                    isSystemSuspended = isSuspended
                 )
             )
+        }
+
+        // Sync saved set with live OS suspension state only when PackageManager returned valid results
+        if (resolveInfos.isNotEmpty()) {
+            prefs.edit().putStringSet(KEY_BLOCKED_PACKAGES, liveSuspended).apply()
+            refreshState()
         }
 
         result.sortedBy { it.appName.lowercase() }

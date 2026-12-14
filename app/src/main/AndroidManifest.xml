@@ -35,9 +35,6 @@
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
-    <!-- Optional overlay permission so OEMs (e.g. Honor MagicOS) never suppress the App Blocked screen -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
     <!-- Required on Android 11+ to query and connect to Shizuku Manager -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
@@ -78,15 +75,6 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- Full-screen block screen displayed when a blocked app is launched -->
-        <activity
-            android:name=".AppBlockedActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleTask"
-            android:taskAffinity=""
-            android:theme="@style/Theme.PrivateDNSGuard" />
-
         <!-- Continuous Watchdog Foreground Service -->
         <service
             android:name=".service.PrivateDnsWatchdogService"
@@ -96,21 +84,6 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Monitors and locks Android Private DNS settings to prevent unauthorized tampering." />
-        </service>
-
-        <!-- Accessibility Service for Real-Time App Blocking -->
-        <service
-            android:name=".service.AppBlockerAccessibilityService"
-            android:enabled="true"
-            android:exported="true"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/app_blocker_accessibility_config" />
         </service>
 
         <!-- Boot, Unlock & Package Replacement Receiver -->

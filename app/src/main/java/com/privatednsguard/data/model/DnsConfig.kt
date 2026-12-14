@@ -108,7 +108,6 @@ data class DnsPolicyState(
     val isBatteryOptimizationIgnored: Boolean = false,
     val canScheduleExactAlarms: Boolean = true,
     val areNotificationsEnabled: Boolean = true,
-    val canDrawOverlays: Boolean = true,
     val isMonitorServiceRunning: Boolean = false,
     val lastMonitorCheckAt: Long = 0L,
     val lastMonitorResultMessage: String = "Not checked yet",

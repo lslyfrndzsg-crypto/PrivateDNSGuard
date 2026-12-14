@@ -44,20 +44,17 @@ class BootReceiver : BroadcastReceiver() {
                     val reportIfBlocked = action != Intent.ACTION_USER_UNLOCKED
                     val started = PrivateDnsWatchdogService.start(appContext, reportIfBlocked = reportIfBlocked)
 
-                    // If OS blocked starting the FGS on boot, still verify/fix DNS & App Blocker right away
+                    // If OS blocked starting the FGS on boot, still verify/fix DNS right away
                     if (!started) {
                         val pendingResult = goAsync()
                         CoroutineScope(Dispatchers.IO).launch {
                             try {
                                 repository.runMonitorCheck(triggerSource = "boot_fallback", notifyUser = true)
-                                repository.checkAppBlockerServiceHealth()
                             } finally {
                                 pendingResult.finish()
                             }
                         }
                     }
-                } else {
-                    repository.checkAppBlockerServiceHealth()
                 }
             }
         }

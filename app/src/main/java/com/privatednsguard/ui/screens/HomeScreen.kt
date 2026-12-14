@@ -357,7 +357,7 @@ fun HomeScreen(
                             fontSize = 16.sp
                         )
                         Text(
-                            text = if (state.isGuardEnabled) "1-min auto-revert enabled" else "Protection turned off",
+                            text = if (state.isGuardEnabled) "Active when screen on • zero-sleep drain" else "Protection turned off",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (state.isGuardEnabled) GuardGreen else TextMuted
                         )
@@ -436,22 +436,13 @@ fun HomeScreen(
                 onClick = onNavigateToLogs
             )
 
-            val appsActive = appBlockerState.isBlockerEnabled && appBlockerState.isAccessibilityServiceEnabled
             MetricTileCard(
                 modifier = Modifier.weight(1f),
                 icon = Icons.Default.Block,
-                accentColor = when {
-                    appsActive && appBlockerState.blockedPackages.isNotEmpty() -> GuardGreen
-                    appBlockerState.blockedPackages.isNotEmpty() -> GuardAmber
-                    else -> GuardBlue
-                },
+                accentColor = if (appBlockerState.blockedPackages.isNotEmpty()) GuardGreen else GuardBlue,
                 value = "${appBlockerState.blockedPackages.size}",
                 label = "Blocked Apps",
-                sublabel = when {
-                    appsActive -> "${appBlockerState.blockedLaunchCount} launches blocked"
-                    appBlockerState.blockedPackages.isNotEmpty() -> "Enable service"
-                    else -> "Tap to block apps"
-                },
+                sublabel = if (appBlockerState.blockedPackages.isNotEmpty()) "OS-level suspended" else "Tap to block apps",
                 onClick = onNavigateToApps
             )
         }
@@ -499,7 +490,7 @@ fun HomeScreen(
                 StatusPill(
                     text = when {
                         !state.isGuardEnabled -> "Stopped"
-                        state.isMonitorServiceRunning -> "Live • 1m"
+                        state.isMonitorServiceRunning -> "Live • 1s / 1m"
                         else -> "Backup Alarm"
                     },
                     color = when {

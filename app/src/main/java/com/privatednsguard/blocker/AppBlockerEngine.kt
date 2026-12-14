@@ -9,15 +9,20 @@ sealed class AppBlockerDecision {
 }
 
 /**
- * Pure, deterministic evaluation and filtering logic for the App Blocker feature.
- * Guarantees critical OS packages (SystemUI, dialer, emergency) and PrivateDNS Guard itself
- * can never be blocked.
+ * Pure, deterministic validation, safety, and filtering logic for the OS-level App Blocker.
+ * Guarantees critical OS packages (SystemUI, dialer, emergency, Shizuku) and PrivateDNS Guard itself
+ * can never be suspended.
  */
 object AppBlockerEngine {
+
+    private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._]+$")
 
     val PROTECTED_SYSTEM_PACKAGES: Set<String> = setOf(
         "android",
         "com.android.systemui",
+        "com.android.settings",
+        "com.hihonor.settings",
+        "com.huawei.settings",
         "com.android.phone",
         "com.android.dialer",
         "com.google.android.dialer",
@@ -25,8 +30,14 @@ object AppBlockerEngine {
         "com.android.emergency",
         "com.android.server.telecom",
         "com.android.packageinstaller",
-        "com.google.android.packageinstaller"
+        "com.google.android.packageinstaller",
+        "moe.shizuku.privileged.api"
     )
+
+    fun isValidPackageName(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return PACKAGE_NAME_REGEX.matches(packageName) && packageName.contains('.')
+    }
 
     fun isProtectedSystemPackage(packageName: String, ownPackageName: String): Boolean {
         return packageName == ownPackageName || PROTECTED_SYSTEM_PACKAGES.contains(packageName)

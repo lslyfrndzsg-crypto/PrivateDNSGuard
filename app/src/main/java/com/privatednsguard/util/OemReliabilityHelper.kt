@@ -24,14 +24,6 @@ object OemReliabilityHelper {
                 brand.contains("huawei")
     }
 
-    fun canDrawOverlays(context: Context): Boolean {
-        return try {
-            Settings.canDrawOverlays(context)
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
     /**
      * Opens Honor MagicOS / Huawei EMUI "App Launch" screen directly if available,
      * falling back safely to Android App Info settings.
@@ -103,20 +95,6 @@ object OemReliabilityHelper {
             }
             context.startActivity(intent)
         } catch (_: Throwable) {
-        }
-    }
-
-    fun openOverlaySettings(context: Context) {
-        try {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-        } catch (_: Throwable) {
-            openAppDetailsSettings(context)
         }
     }
 

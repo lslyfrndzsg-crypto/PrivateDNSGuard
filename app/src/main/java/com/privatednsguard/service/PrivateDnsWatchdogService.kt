@@ -13,6 +13,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ServiceCompat
@@ -45,16 +47,37 @@ class PrivateDnsWatchdogService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob + exceptionHandler)
 
     private var debounceJob: Job? = null
+    private var fastScreenOnJob: Job? = null
     private var monitorLoopJob: Job? = null
     private var snoozeTickerJob: Job? = null
+    private var lastManualActionFastRetryElapsed: Long = 0L
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_ON,
                 Intent.ACTION_USER_PRESENT -> {
-                    // Check immediately when screen turns on or device unlocks
+                    // Screen is active: check immediately, enable 1s watcher, and arm active 1-min alarm
                     schedulePolicyCheck(debounceMs = 0L, triggerSource = "screen_unlock")
+                    startFastScreenOnWatchdog()
+                    startOneMinuteMonitorLoop()
+                    if (::repository.isInitialized && repository.policyState.value.isGuardEnabled) {
+                        WatchdogRestartReceiver.scheduleMonitorAlarm(this@PrivateDnsWatchdogService, screenInteractive = true)
+                    }
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    // Screen turned off: stop 1s & 1m active loops and switch alarm to non-wakeup standby
+                    // for zero overnight CPU wakeups and ultra-low battery consumption.
+                    stopFastScreenOnWatchdog()
+                    monitorLoopJob?.cancel()
+                    monitorLoopJob = null
+                    if (::repository.isInitialized && repository.policyState.value.isGuardEnabled) {
+                        WatchdogRestartReceiver.scheduleMonitorAlarm(
+                            this@PrivateDnsWatchdogService,
+                            screenInteractive = false,
+                            delayOverrideMs = WatchdogRestartReceiver.SCREEN_OFF_ARM_DELAY_MS
+                        )
+                    }
                 }
             }
         }
@@ -63,7 +86,9 @@ class PrivateDnsWatchdogService : Service() {
     companion object {
         private const val TAG = "PrivateDnsWatchdog"
 
-        const val MONITOR_INTERVAL_MS = 60_000L // 1-minute monitor cadence
+        const val FAST_SCREEN_ON_INTERVAL_MS = 1_000L // 1-second check while screen is ON
+        const val MONITOR_INTERVAL_MS = 60_000L // 1-minute backup cadence + Doze alarm
+        private const val MANUAL_ACTION_FAST_BACKOFF_MS = 15_000L
 
         const val ACTION_START = "com.privatednsguard.action.START"
         const val ACTION_STOP = "com.privatednsguard.action.STOP"
@@ -192,7 +217,10 @@ class PrivateDnsWatchdogService : Service() {
 
         registerDnsObserver()
         registerScreenStateReceiver()
-        startOneMinuteMonitorLoop()
+        if (isScreenInteractive()) {
+            startOneMinuteMonitorLoop()
+            startFastScreenOnWatchdog()
+        }
         scheduleSnoozeWatcherIfNeeded()
 
         if (repository.policyState.value.isGuardEnabled) {
@@ -231,6 +259,10 @@ class PrivateDnsWatchdogService : Service() {
 
         WatchdogRestartReceiver.scheduleMonitorAlarm(this)
         scheduleSnoozeWatcherIfNeeded()
+        if (isScreenInteractive()) {
+            startOneMinuteMonitorLoop()
+            startFastScreenOnWatchdog()
+        }
 
         val trigger = when (intent?.action) {
             ACTION_UPDATE -> "policy_update"
@@ -295,17 +327,29 @@ class PrivateDnsWatchdogService : Service() {
         }
     }
 
+    private fun isScreenInteractive(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isInteractive ?: true
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
     private fun registerScreenStateReceiver() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
         }
         try {
+            // ACTION_SCREEN_ON / ACTION_SCREEN_OFF / ACTION_USER_PRESENT are protected system broadcasts;
+            // using RECEIVER_EXPORTED avoids OEM ROMs filtering system broadcasts on Android 14+.
             ContextCompat.registerReceiver(
                 this,
                 screenReceiver,
                 filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
+                ContextCompat.RECEIVER_EXPORTED
             )
         } catch (e: Throwable) {
             Log.w(TAG, "Could not register screenReceiver: ${e.message}")
@@ -318,8 +362,11 @@ class PrivateDnsWatchdogService : Service() {
         val handler = Handler(Looper.getMainLooper())
         dnsObserver = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                // Debounce rapid back-to-back Settings.Global writes (specifier + mode)
-                schedulePolicyCheck(debounceMs = 250L, triggerSource = "settings_observer")
+                val uriStr = uri?.toString()
+                if (uriStr == null || uriStr.contains("private_dns", ignoreCase = true)) {
+                    // Debounce rapid back-to-back Settings.Global writes (specifier + mode)
+                    schedulePolicyCheck(debounceMs = 100L, triggerSource = "settings_observer")
+                }
             }
         }
 
@@ -327,12 +374,52 @@ class PrivateDnsWatchdogService : Service() {
         val specifierUri = Settings.Global.getUriFor(DnsGuardRepository.SETTINGS_PRIVATE_DNS_SPECIFIER)
 
         try {
-            contentResolver.registerContentObserver(modeUri, true, dnsObserver!!)
-            contentResolver.registerContentObserver(specifierUri, true, dnsObserver!!)
+            contentResolver.registerContentObserver(Settings.Global.CONTENT_URI, true, dnsObserver!!)
+            contentResolver.registerContentObserver(modeUri, false, dnsObserver!!)
+            contentResolver.registerContentObserver(specifierUri, false, dnsObserver!!)
             Log.d(TAG, "DnsObserver registered on Settings.Global Private DNS URIs")
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to register content observer: ${e.message}", e)
         }
+    }
+
+    /**
+     * Ultra-lightweight 1-second check that runs ONLY while the screen is ON.
+     * Because Android's Settings.Global uses a shared-memory cache, compliant ticks perform
+     * zero disk I/O, zero Room queries, and zero notification updates. Automatically stops on
+     * ACTION_SCREEN_OFF so deep sleep & battery life are unaffected and OEM power managers
+     * (like Honor MagicOS PowerGenie) do not kill the service.
+     */
+    private fun startFastScreenOnWatchdog() {
+        if (fastScreenOnJob?.isActive == true) return
+        fastScreenOnJob = serviceScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(FAST_SCREEN_ON_INTERVAL_MS)
+                if (!isScreenInteractive()) {
+                    break
+                }
+                try {
+                    if (repository.hasLiveDnsDrift()) {
+                        val state = repository.policyState.value
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        if (state.manualActionRequired &&
+                            (nowElapsed - lastManualActionFastRetryElapsed) < MANUAL_ACTION_FAST_BACKOFF_MS
+                        ) {
+                            continue
+                        }
+                        lastManualActionFastRetryElapsed = nowElapsed
+                        performCheck("fast_1s_monitor")
+                    }
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Fast screen-on watchdog error: ${e.message}", e)
+                }
+            }
+        }
+    }
+
+    private fun stopFastScreenOnWatchdog() {
+        fastScreenOnJob?.cancel()
+        fastScreenOnJob = null
     }
 
     private fun schedulePolicyCheck(debounceMs: Long = 250L, triggerSource: String = "monitor") {
@@ -346,15 +433,17 @@ class PrivateDnsWatchdogService : Service() {
     }
 
     /**
-     * Runs every 1 minute while the service is awake.
-     * Paired with the Doze-resistant 1-minute AlarmManager monitor in WatchdogRestartReceiver
-     * so checking never stalls even when CPU sleeps.
+     * Runs every 1 minute while the screen is ON (automatically paused on ACTION_SCREEN_OFF).
+     * Paired with the screen-aware AlarmManager monitor in WatchdogRestartReceiver.
      */
     private fun startOneMinuteMonitorLoop() {
-        monitorLoopJob?.cancel()
+        if (monitorLoopJob?.isActive == true) return
         monitorLoopJob = serviceScope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(MONITOR_INTERVAL_MS)
+                if (!isScreenInteractive()) {
+                    break
+                }
                 try {
                     performCheck("service_1min")
                 } catch (e: Throwable) {
@@ -366,12 +455,11 @@ class PrivateDnsWatchdogService : Service() {
 
     private suspend fun performCheck(triggerSource: String) {
         repository.runMonitorCheck(triggerSource = triggerSource, notifyUser = true)
-        repository.checkAppBlockerServiceHealth()
         updateStatusNotification()
 
-        // Keep the 1-minute AlarmManager backup continuously armed while guard is enabled
-        if (repository.policyState.value.isGuardEnabled) {
-            WatchdogRestartReceiver.scheduleMonitorAlarm(this)
+        // Keep the active 1-minute AlarmManager backup armed while screen is ON
+        if (repository.policyState.value.isGuardEnabled && isScreenInteractive()) {
+            WatchdogRestartReceiver.scheduleMonitorAlarm(this, screenInteractive = true)
         }
     }
 

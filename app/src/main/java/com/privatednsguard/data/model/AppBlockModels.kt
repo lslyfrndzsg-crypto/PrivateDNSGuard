@@ -56,22 +56,23 @@ object ProminentSocialApps {
 }
 
 enum class AppListFilter(val label: String) {
-    ALL("All Apps"),
-    SOCIAL("Social Media"),
+    ALL("All"),
+    SOCIAL("Social"),
     BLOCKED("Blocked")
 }
 
 data class InstalledAppInfo(
     val packageName: String,
     val appName: String,
-    val isSocialMedia: Boolean
+    val isSocialMedia: Boolean,
+    val isSystemSuspended: Boolean = false
 )
 
 data class AppBlockerState(
-    val isBlockerEnabled: Boolean = false,
-    val isAccessibilityServiceEnabled: Boolean = false,
-    val blockedPackages: Set<String> = emptySet(),
-    val blockedLaunchCount: Int = 0,
-    val lastBlockedAppName: String? = null,
-    val lastBlockedAt: Long = 0L
-)
+    val isShizukuRunning: Boolean = false,
+    val isShizukuAuthorized: Boolean = false,
+    val blockedPackages: Set<String> = emptySet()
+) {
+    val isShizukuReady: Boolean
+        get() = isShizukuRunning && isShizukuAuthorized
+}

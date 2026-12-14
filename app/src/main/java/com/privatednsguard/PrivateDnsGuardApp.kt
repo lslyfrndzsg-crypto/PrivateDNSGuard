@@ -3,6 +3,7 @@ package com.privatednsguard
 import android.app.Application
 import android.content.Context
 import android.os.UserManager
+import com.privatednsguard.data.repository.AppBlockerRepository
 import com.privatednsguard.data.repository.DnsGuardRepository
 import com.privatednsguard.monitor.DnsMonitorNotificationHelper
 import com.privatednsguard.receiver.WatchdogRestartReceiver
@@ -28,6 +29,7 @@ class PrivateDnsGuardApp : Application() {
         // Initialize Shizuku binder listeners
         ShizukuManager.init {
             repository.refreshState()
+            AppBlockerRepository.getInstance(this).refreshState()
         }
 
         // Schedule periodic backup health worker

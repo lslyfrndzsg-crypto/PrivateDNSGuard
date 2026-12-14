@@ -1,6 +1,7 @@
 package com.privatednsguard.worker
 
 import android.content.Context
+import android.os.PowerManager
 import android.os.UserManager
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -28,19 +29,28 @@ class DnsHealthWorker(
         repository.refreshState()
 
         val state = repository.policyState.value
-        // Always check App Blocker service health even if DNS Guard is off
-        repository.checkAppBlockerServiceHealth()
-
         if (state.isGuardEnabled) {
-            // Re-arm the 1-minute AlarmManager monitor in case OEM cleared alarms
-            WatchdogRestartReceiver.scheduleMonitorAlarm(applicationContext)
+            val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val isScreenOn = powerManager?.isInteractive ?: true
 
-            // Run full check -> auto-fix -> verify -> manual-action reporting
-            repository.runMonitorCheck(triggerSource = "workmanager_health", notifyUser = true)
-
-            // Resurrect foreground service if it was terminated
-            if (!PrivateDnsWatchdogService.isRunning) {
-                PrivateDnsWatchdogService.start(applicationContext, reportIfBlocked = true)
+            if (isScreenOn) {
+                // Screen is ON: re-arm active 1-min alarm, run full check, and ensure service is alive
+                WatchdogRestartReceiver.scheduleMonitorAlarm(applicationContext, screenInteractive = true)
+                repository.runMonitorCheck(triggerSource = "workmanager_health", notifyUser = true)
+                if (!PrivateDnsWatchdogService.isRunning) {
+                    PrivateDnsWatchdogService.start(applicationContext, reportIfBlocked = true)
+                }
+            } else {
+                // Screen is OFF: keep non-wakeup standby alarm armed (triggers instantly on screen-on),
+                // only fix if DNS drifted, and avoid overnight background FGS start alerts while asleep
+                WatchdogRestartReceiver.scheduleMonitorAlarm(
+                    applicationContext,
+                    screenInteractive = false,
+                    delayOverrideMs = WatchdogRestartReceiver.SCREEN_OFF_ARM_DELAY_MS
+                )
+                if (repository.hasLiveDnsDrift()) {
+                    repository.runMonitorCheck(triggerSource = "workmanager_idle_drift", notifyUser = true)
+                }
             }
         }
 

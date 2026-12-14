@@ -41,8 +41,10 @@ class AppBlockerEngineTest {
         val blocked = setOf(
             ownPkg,
             "com.android.systemui",
+            "com.android.settings",
             "com.android.dialer",
             "com.android.emergency",
+            "moe.shizuku.privileged.api",
             "android"
         )
 
@@ -55,6 +57,17 @@ class AppBlockerEngineTest {
             )
             assertEquals("Expected $pkg to never be blocked", AppBlockerDecision.Allow, decision)
         }
+    }
+
+    @Test
+    fun packageNameValidation_rejectsShellInjectionAndMalformedNames() {
+        assertTrue(AppBlockerEngine.isValidPackageName("com.instagram.android"))
+        assertTrue(AppBlockerEngine.isValidPackageName("com.zhiliaoapp.musically"))
+        assertFalse(AppBlockerEngine.isValidPackageName(null))
+        assertFalse(AppBlockerEngine.isValidPackageName(""))
+        assertFalse(AppBlockerEngine.isValidPackageName("nodot"))
+        assertFalse(AppBlockerEngine.isValidPackageName("com.foo; rm -rf /"))
+        assertFalse(AppBlockerEngine.isValidPackageName("com.foo && id"))
     }
 
     @Test
