@@ -8,18 +8,23 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Settings
+import android.os.UserManager
 import android.util.Log
-import com.privatednsguard.data.model.DnsMode
 import com.privatednsguard.data.repository.DnsGuardRepository
 import com.privatednsguard.service.PrivateDnsWatchdogService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
- * High-reliability BroadcastReceiver to resurrect and self-heal PrivateDnsWatchdogService
- * if it was terminated by Android OS, OEM task managers, or when the task is removed from Recents.
+ * 1-minute Doze-resistant AlarmManager monitor and self-healing receiver.
  *
- * Utilizes AlarmManager.setAndAllowWhileIdle to punch through Android Doze mode and
- * acquire a brief WakeLock to verify and revert DNS tampering immediately.
+ * Every 1 minute while Guard is enabled:
+ * 1. Reschedules the next 1-minute alarm immediately so the chain never breaks.
+ * 2. Runs the unified DnsMonitorEngine check -> auto-fix -> read-back verification -> alert pipeline
+ *    directly under a brief WakeLock (works even if Android blocks restarting the foreground service).
+ * 3. Ensures PrivateDnsWatchdogService is alive; if Android 12+ blocks restarting it from background,
+ *    notifies the user that manual action is required rather than entering an infinite retry storm.
  */
 class WatchdogRestartReceiver : BroadcastReceiver() {
 
@@ -27,61 +32,61 @@ class WatchdogRestartReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         Log.d(TAG, "WatchdogRestartReceiver triggered with action: $action")
 
-        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val wakeLock = powerManager?.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "PrivateDNSGuard:WatchdogRestartWakeLock"
-        )?.apply {
-            setReferenceCounted(false)
-            acquire(3000L) // 3 seconds is plenty to verify and write Settings.Global
+        val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
+        if (userManager != null && !userManager.isUserUnlocked) {
+            Log.d(TAG, "Device still locked (Direct Boot). Deferring monitor until user unlock.")
+            return
         }
 
-        try {
-            val repository = DnsGuardRepository.getInstance(context)
-            val state = repository.policyState.value
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
 
-            if (state.isGuardEnabled && !repository.isSnoozed()) {
-                val activeMode = repository.readActiveSystemMode()
-                val activeSpecifier = repository.readActiveSystemSpecifier()
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = powerManager?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "PrivateDNSGuard:MonitorWakeLock"
+        )?.apply {
+            setReferenceCounted(false)
+            acquire(10_000L) // Bounded 10-second safety timeout
+        }
 
-                val isMismatch = (activeMode != state.targetMode) ||
-                        (state.targetMode == DnsMode.HOSTNAME && !activeSpecifier.equals(state.targetSpecifier, ignoreCase = true))
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val repository = DnsGuardRepository.getInstance(appContext)
+                repository.refreshState()
+                val state = repository.policyState.value
 
-                // Immediate revert right inside receiver in case service startup is throttled by Android 12+ background limits
-                if (isMismatch && repository.hasSecureSettingsPermission()) {
-                    try {
-                        Settings.Global.putString(
-                            context.contentResolver,
-                            DnsGuardRepository.SETTINGS_PRIVATE_DNS_MODE,
-                            state.targetMode.systemValue
-                        )
-                        if (state.targetMode == DnsMode.HOSTNAME) {
-                            Settings.Global.putString(
-                                context.contentResolver,
-                                DnsGuardRepository.SETTINGS_PRIVATE_DNS_SPECIFIER,
-                                state.targetSpecifier
-                            )
+                if (!state.isGuardEnabled) {
+                    cancelAllAlarms(appContext)
+                    return@launch
+                }
+
+                // Always reschedule the next 1-minute check first so the cadence never breaks
+                scheduleMonitorAlarm(appContext)
+
+                // Run full check -> auto-fix -> verify -> log -> manual-action alert directly
+                val source = if (action == ACTION_RESTART_WATCHDOG) "alarm_recovery" else "alarm_1min"
+                repository.runMonitorCheck(triggerSource = source, notifyUser = true)
+                repository.checkAppBlockerServiceHealth()
+
+                // Keep foreground monitor service alive (if killed by OS/OEM, try to resurrect once per cycle)
+                if (!PrivateDnsWatchdogService.isRunning) {
+                    PrivateDnsWatchdogService.start(appContext, reportIfBlocked = true)
+                } else {
+                    PrivateDnsWatchdogService.refreshStatusNotificationDirect(appContext)
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "Error during 1-minute alarm monitor cycle: ${e.message}", e)
+            } finally {
+                wakeLock?.let {
+                    if (it.isHeld) {
+                        try {
+                            it.release()
+                        } catch (_: Throwable) {
                         }
-                        Log.i(TAG, "Restored target DNS policy directly in WatchdogRestartReceiver")
-                    } catch (e: Throwable) {
-                        Log.e(TAG, "Failed direct restore: ${e.message}", e)
                     }
                 }
-
-                // Ensure the continuous watchdog service is alive
-                PrivateDnsWatchdogService.start(context)
-
-                // Reschedule next self-healing heartbeat alarm
-                schedulePeriodicAlarm(context)
-            }
-        } finally {
-            wakeLock?.let {
-                if (it.isHeld) {
-                    try {
-                        it.release()
-                    } catch (_: Throwable) {
-                    }
-                }
+                pendingResult.finish()
             }
         }
     }
@@ -93,71 +98,118 @@ class WatchdogRestartReceiver : BroadcastReceiver() {
 
         private const val REQUEST_CODE_RESTART = 1001
         private const val REQUEST_CODE_HEARTBEAT = 1002
-        private const val HEARTBEAT_INTERVAL_MS = 15 * 60 * 1000L // 15 minutes
+        const val MONITOR_INTERVAL_MS = 60 * 1000L // 1 minute
 
-        fun scheduleImmediateRestart(context: Context, delayMs: Long = 1000L) {
-            val intent = Intent(context, WatchdogRestartReceiver::class.java).apply {
+        fun scheduleImmediateRestart(context: Context, delayMs: Long = 2000L) {
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, WatchdogRestartReceiver::class.java).apply {
                 action = ACTION_RESTART_WATCHDOG
             }
             val pendingIntent = PendingIntent.getBroadcast(
-                context,
+                appContext,
                 REQUEST_CODE_RESTART,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-
-            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            val triggerAt = SystemClock.elapsedRealtime() + delayMs
-
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
-                } else {
-                    alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "Failed to schedule restart alarm: ${e.message}")
-            }
+            scheduleAlarm(appContext, delayMs, pendingIntent)
         }
 
-        fun schedulePeriodicAlarm(context: Context) {
-            val intent = Intent(context, WatchdogRestartReceiver::class.java).apply {
+        fun scheduleMonitorAlarm(context: Context) {
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, WatchdogRestartReceiver::class.java).apply {
                 action = ACTION_HEARTBEAT_ALARM
             }
             val pendingIntent = PendingIntent.getBroadcast(
-                context,
+                appContext,
                 REQUEST_CODE_HEARTBEAT,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            scheduleAlarm(appContext, MONITOR_INTERVAL_MS, pendingIntent)
+        }
 
+        /** Backwards-compatible alias for scheduleMonitorAlarm. */
+        fun schedulePeriodicAlarm(context: Context) = scheduleMonitorAlarm(context)
+
+        private fun scheduleAlarm(context: Context, delayMs: Long, pendingIntent: PendingIntent) {
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            val triggerAt = SystemClock.elapsedRealtime() + HEARTBEAT_INTERVAL_MS
+            val triggerAt = SystemClock.elapsedRealtime() + delayMs
 
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+                val canUseExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+                if (canUseExact) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarmManager.setExactAndAllowWhileIdle(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            triggerAt,
+                            pendingIntent
+                        )
+                    } else {
+                        alarmManager.setExact(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            triggerAt,
+                            pendingIntent
+                        )
+                    }
                 } else {
-                    alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pendingIntent)
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        triggerAt,
+                        pendingIntent
+                    )
+                }
+            } catch (se: SecurityException) {
+                // Graceful fallback if exact alarm permission was revoked concurrently
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        alarmManager.setAndAllowWhileIdle(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            triggerAt,
+                            pendingIntent
+                        )
+                    } else {
+                        alarmManager.set(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            triggerAt,
+                            pendingIntent
+                        )
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Failed fallback alarm schedule: ${e.message}")
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "Failed to schedule periodic heartbeat alarm: ${e.message}")
+                Log.w(TAG, "Failed to schedule monitor alarm: ${e.message}")
             }
         }
 
-        fun cancelPeriodicAlarm(context: Context) {
+        fun cancelPeriodicAlarm(context: Context) = cancelAllAlarms(context)
+
+        fun cancelAllAlarms(context: Context) {
+            val appContext = context.applicationContext
+            val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+
+            cancelAlarmByAction(appContext, alarmManager, ACTION_HEARTBEAT_ALARM, REQUEST_CODE_HEARTBEAT)
+            cancelAlarmByAction(appContext, alarmManager, ACTION_RESTART_WATCHDOG, REQUEST_CODE_RESTART)
+        }
+
+        private fun cancelAlarmByAction(
+            context: Context,
+            alarmManager: AlarmManager,
+            action: String,
+            requestCode: Int
+        ) {
             val intent = Intent(context, WatchdogRestartReceiver::class.java).apply {
-                action = ACTION_HEARTBEAT_ALARM
+                this.action = action
             }
             val pendingIntent = PendingIntent.getBroadcast(
                 context,
-                REQUEST_CODE_HEARTBEAT,
+                requestCode,
                 intent,
                 PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
             )
             if (pendingIntent != null) {
-                val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-                alarmManager?.cancel(pendingIntent)
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
             }
         }
     }

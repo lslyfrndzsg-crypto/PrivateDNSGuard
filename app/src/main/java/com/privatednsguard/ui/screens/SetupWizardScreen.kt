@@ -69,6 +69,7 @@ import com.privatednsguard.ui.theme.GuardAmber
 import com.privatednsguard.ui.theme.GuardBlue
 import com.privatednsguard.ui.theme.GuardGreen
 import com.privatednsguard.ui.theme.GuardRed
+import com.privatednsguard.ui.theme.OnAccent
 import com.privatednsguard.ui.theme.TextPrimary
 import com.privatednsguard.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
@@ -339,10 +340,10 @@ fun SetupWizardScreen(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
-                                tint = DarkSurface
+                                tint = OnAccent
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Re-check", color = DarkSurface, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(text = "Re-check", color = OnAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 } else if (!isShizukuAuthorized) {
@@ -356,7 +357,7 @@ fun SetupWizardScreen(
                     ) {
                         Text(
                             text = "Authorize PrivateDNS Guard in Shizuku",
-                            color = DarkSurface,
+                            color = OnAccent,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -386,14 +387,14 @@ fun SetupWizardScreen(
                         if (isGrantingViaShizuku) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
-                                color = DarkSurface,
+                                color = OnAccent,
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                         }
                         Text(
                             text = "Grant System Permission (1-Tap)",
-                            color = DarkSurface,
+                            color = OnAccent,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -577,7 +578,7 @@ fun SetupWizardScreen(
                     ) {
                         Text(
                             text = "Set Battery to Unrestricted (1-Tap)",
-                            color = DarkSurface,
+                            color = OnAccent,
                             fontWeight = FontWeight.Bold
                         )
                     }

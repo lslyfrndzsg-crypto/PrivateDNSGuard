@@ -83,8 +83,17 @@ val TextPrimary: Color
 
 val TextSecondary: Color
     @Composable
-    get() = if (isSystemInDarkTheme()) Color(0xFF8B949E) else Color(0xFF656D76)
+    get() = if (isSystemInDarkTheme()) Color(0xFF8B949E) else Color(0xFF57606A)
 
 val TextMuted: Color
     @Composable
     get() = if (isSystemInDarkTheme()) Color(0xFF6E7681) else Color(0xFF8C959F)
+
+// High-contrast foreground colors guaranteed readable on colored buttons/badges in BOTH Light & Dark modes
+val OnAccent: Color
+    @Composable
+    get() = if (isSystemInDarkTheme()) Color(0xFF0D1117) else Color.White
+
+val OnDanger: Color = Color.White
+
+val SwitchThumbChecked: Color = Color.White

@@ -1,5 +1,7 @@
 package com.privatednsguard.data.model
 
+import com.privatednsguard.monitor.ManualActionType
+
 enum class DnsMode(val systemValue: String, val displayName: String) {
     OFF("off", "Off"),
     OPPORTUNISTIC("opportunistic", "Automatic"),
@@ -18,7 +20,8 @@ enum class GuardStatus {
     UNPROTECTED,
     SNOOZED,
     TAMPER_DETECTED,
-    PERMISSION_REQUIRED
+    PERMISSION_REQUIRED,
+    MANUAL_ACTION_REQUIRED
 }
 
 data class DnsProviderPreset(
@@ -103,17 +106,28 @@ data class DnsPolicyState(
     val isShizukuGranted: Boolean = false,
     val isDeviceAdminActive: Boolean = false,
     val isBatteryOptimizationIgnored: Boolean = false,
+    val canScheduleExactAlarms: Boolean = true,
+    val areNotificationsEnabled: Boolean = true,
+    val canDrawOverlays: Boolean = true,
+    val isMonitorServiceRunning: Boolean = false,
+    val lastMonitorCheckAt: Long = 0L,
+    val lastMonitorResultMessage: String = "Not checked yet",
+    val manualActionRequired: Boolean = false,
+    val manualActionType: ManualActionType? = null,
+    val manualActionTitle: String? = null,
+    val manualActionReason: String? = null,
     val snoozeRemainingSeconds: Long = 0L,
     val blockedTamperCount: Int = 0
 ) {
     val isGuardingMatch: Boolean
         get() = isGuardEnabled &&
                 activeMode == targetMode &&
-                (targetMode != DnsMode.HOSTNAME || activeSpecifier.equals(targetSpecifier, ignoreCase = true))
+                (targetMode != DnsMode.HOSTNAME || activeSpecifier.trim().equals(targetSpecifier.trim(), ignoreCase = true))
 
     val status: GuardStatus
         get() = when {
             !hasSecureSettingsPermission -> GuardStatus.PERMISSION_REQUIRED
+            isGuardEnabled && manualActionRequired -> GuardStatus.MANUAL_ACTION_REQUIRED
             snoozeRemainingSeconds > 0 -> GuardStatus.SNOOZED
             !isGuardEnabled -> GuardStatus.UNPROTECTED
             !isGuardingMatch -> GuardStatus.TAMPER_DETECTED

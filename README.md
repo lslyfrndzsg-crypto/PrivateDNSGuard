@@ -51,22 +51,55 @@ Modifying Android's Private DNS setting requires the system-level `WRITE_SECURE_
 
 ---
 
-## 🚀 Building the APK via GitHub Actions
+## 🚀 Building Updatable APKs via GitHub Actions
 
 You don't need Android Studio or build tools installed on your computer.
 
-1. Push this project to your GitHub repository:
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial commit of PrivateDNS Guard"
-   git remote add origin https://github.com/<your-username>/PrivateDNSGuard.git
-   git push -u origin main
-   ```
-2. GitHub Actions will automatically trigger `.github/workflows/build.yml`.
-3. Go to the **Actions** tab on your GitHub repository.
-4. Select the latest workflow run and download **`PrivateDNSGuard-Debug-APK`**.
-5. Open the downloaded APK on your Android phone to install!
+### 1-Time Setup for Seamless In-Place Updates (Preserves Shizuku & Accessibility Permissions)
+By default, each GitHub Actions runner generates a new random debug signing key, which prevents updating an existing installation in place. Configure a **persistent signing keystore** once so every future APK updates cleanly over the previous version—keeping `WRITE_SECURE_SETTINGS`, Accessibility Service, Restricted Settings, battery exemptions, Master PIN, DNS policy, and blocked apps intact:
+
+1. Generate a persistent keystore once (**no Java / JDK needed on Windows** — uses OpenSSL bundled with Git for Windows):
+   - **Windows PowerShell (No Java required):**
+     ```powershell
+     & "C:\Program Files\Git\mingw64\bin\openssl.exe" req -x509 -newkey rsa:2048 -keyout temp_key.pem -out temp_cert.pem -days 10000 -nodes -subj "/CN=PrivateDNSGuard"
+     & "C:\Program Files\Git\mingw64\bin\openssl.exe" pkcs12 -export -in temp_cert.pem -inkey temp_key.pem -out release.keystore -name privatednsguard
+     Remove-Item temp_key.pem, temp_cert.pem
+     ```
+     *(Enter a strong password when prompted and remember it — you will use it for both `KEYSTORE_PASSWORD` and `KEY_PASSWORD`.)*
+   - **Alternative (if you have Java / JDK 17 or Termux):**
+     ```bash
+     keytool -genkeypair -v -keystore release.keystore -keyalg RSA -keysize 2048 -validity 10000 -alias privatednsguard
+     ```
+2. Base64-encode the keystore file:
+   - **PowerShell (Windows):**
+     ```powershell
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes("release.keystore")) | Set-Clipboard
+     ```
+   - **macOS / Linux:**
+     ```bash
+     base64 -w 0 release.keystore
+     ```
+3. In your GitHub repository, go to **Settings → Secrets and variables → Actions → New repository secret** and add these 4 secrets:
+   - `KEYSTORE_BASE64`: the base64 string from step 2
+   - `KEYSTORE_PASSWORD`: your keystore password
+   - `KEY_ALIAS`: `privatednsguard`
+   - `KEY_PASSWORD`: your key password (same as keystore password for PKCS12)
+4. Keep a safe backup of `release.keystore` (never commit it to git — it is gitignored).
+
+> **Note:** The very first time you switch from an older debug APK to your new persistently signed Release APK, you will uninstall the old debug APK once and grant permissions once. Every update after that installs in-place with **Update** and keeps all permissions and data!
+
+### Downloading Each New Build
+1. Push your changes (or trigger **Actions → Build PrivateDNSGuard APK → Run workflow**).
+2. Each run automatically increments `versionCode` (`100 + run_number`) and produces **`PrivateDNSGuard-Release-APK`** (`PrivateDNSGuard-v1.1.<run>.apk`).
+3. Download and tap the APK on your phone → tap **Update**!
+
+For local signed builds, you can also create a gitignored `keystore.properties` in the project root:
+```properties
+storeFile=release.keystore
+storePassword=YOUR_PASSWORD
+keyAlias=privatednsguard
+keyPassword=YOUR_PASSWORD
+```
 
 ---
 

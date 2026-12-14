@@ -8,5 +8,10 @@
 .externalNativeBuild
 .cxx
 local.properties
+keystore.properties
+keystore-secrets-TEMP.txt
+*.keystore
+*.jks
+/dist
 *.apk
 *.aab

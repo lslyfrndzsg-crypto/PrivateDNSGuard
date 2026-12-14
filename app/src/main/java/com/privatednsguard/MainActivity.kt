@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.privatednsguard.data.repository.AppBlockerRepository
 import com.privatednsguard.data.repository.DnsGuardRepository
 import com.privatednsguard.data.security.SecurityManager
 import com.privatednsguard.ui.MainScreen
@@ -24,23 +24,23 @@ import com.privatednsguard.ui.theme.PrivateDNSGuardTheme
 class MainActivity : FragmentActivity() {
 
     private lateinit var repository: DnsGuardRepository
+    private lateinit var appBlockerRepository: AppBlockerRepository
     private lateinit var securityManager: SecurityManager
+    private var isAppUnlocked by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         repository = DnsGuardRepository.getInstance(this)
+        appBlockerRepository = AppBlockerRepository.getInstance(this)
         securityManager = SecurityManager(this)
+        isAppUnlocked = !securityManager.isPinSet()
 
         requestEssentialPermissions()
 
         setContent {
             PrivateDNSGuardTheme {
-                var isAppUnlocked by remember {
-                    mutableStateOf(!securityManager.isPinSet())
-                }
-
                 if (!isAppUnlocked && securityManager.isPinSet()) {
                     Box(
                         modifier = Modifier
@@ -59,6 +59,7 @@ class MainActivity : FragmentActivity() {
                 } else {
                     MainScreen(
                         repository = repository,
+                        appBlockerRepository = appBlockerRepository,
                         securityManager = securityManager,
                         context = this
                     )
@@ -77,10 +78,26 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!securityManager.isPinSet()) {
+            isAppUnlocked = true
+        }
         repository.refreshState()
+        appBlockerRepository.refreshState()
         com.privatednsguard.shizuku.ShizukuManager.checkAndUpdate()
-        if (repository.policyState.value.isGuardEnabled && repository.hasSecureSettingsPermission()) {
-            com.privatednsguard.service.PrivateDnsWatchdogService.start(this)
+        if (repository.policyState.value.isGuardEnabled) {
+            if (com.privatednsguard.service.PrivateDnsWatchdogService.isRunning) {
+                com.privatednsguard.service.PrivateDnsWatchdogService.update(this)
+            } else {
+                com.privatednsguard.service.PrivateDnsWatchdogService.start(this, reportIfBlocked = false)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Auto-relock whenever the app moves to background so Recents cannot bypass Master PIN
+        if (!isChangingConfigurations && securityManager.isPinSet()) {
+            isAppUnlocked = false
         }
     }
 

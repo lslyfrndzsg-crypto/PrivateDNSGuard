@@ -1,9 +1,43 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+// Load optional local keystore.properties (gitignored) or CI environment variables
+// so every APK release is signed with the same persistent certificate for seamless in-place updates.
+val keystoreProperties = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.exists()) {
+        FileInputStream(propFile).use { load(it) }
+    }
+}
+
+fun signingProp(envName: String, propName: String): String? {
+    return System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propName)?.takeIf { it.isNotBlank() }
+}
+
+val signingKeystorePath = signingProp("SIGNING_KEYSTORE_PATH", "storeFile")
+val signingKeystorePassword = signingProp("SIGNING_KEYSTORE_PASSWORD", "storePassword")
+val signingKeyAlias = signingProp("SIGNING_KEY_ALIAS", "keyAlias")
+val signingKeyPassword = signingProp("SIGNING_KEY_PASSWORD", "keyPassword")
+val hasPersistentSigning = !signingKeystorePath.isNullOrBlank() &&
+    !signingKeystorePassword.isNullOrBlank() &&
+    !signingKeyAlias.isNullOrBlank() &&
+    !signingKeyPassword.isNullOrBlank()
+
+val resolvedVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+    ?: project.findProperty("versionCode")?.toString()?.toIntOrNull()
+    ?: 2
+
+val resolvedVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+    ?: project.findProperty("versionName")?.toString()?.takeIf { it.isNotBlank() }
+    ?: "1.1.0"
 
 android {
     namespace = "com.privatednsguard"
@@ -13,10 +47,24 @@ android {
         applicationId = "com.privatednsguard"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasPersistentSigning) {
+            create("persistent") {
+                storeFile = rootProject.file(signingKeystorePath!!)
+                storePassword = signingKeystorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -26,9 +74,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
         debug {
             applicationIdSuffix = ""
+            if (hasPersistentSigning) {
+                signingConfig = signingConfigs.getByName("persistent")
+            }
         }
     }
     compileOptions {

@@ -27,6 +27,17 @@
     <!-- Wake lock to guarantee immediate revert execution even when screen is off -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Exact alarm permission on Android 12+ for reliable 1-minute monitoring during Doze -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+
+    <!-- Required on Android 11+ to display all installed apps in the App Blocker picker -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <!-- Optional overlay permission so OEMs (e.g. Honor MagicOS) never suppress the App Blocked screen -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- Required on Android 11+ to query and connect to Shizuku Manager -->
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
@@ -57,6 +68,25 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible 1-click activity to reliably restart the Guard from notifications on Android 12-15 -->
+        <activity
+            android:name=".RestartGuardActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Full-screen block screen displayed when a blocked app is launched -->
+        <activity
+            android:name=".AppBlockedActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PrivateDNSGuard" />
+
         <!-- Continuous Watchdog Foreground Service -->
         <service
             android:name=".service.PrivateDnsWatchdogService"
@@ -68,18 +98,33 @@
                 android:value="Monitors and locks Android Private DNS settings to prevent unauthorized tampering." />
         </service>
 
-        <!-- Boot & Package Replacement Receiver -->
+        <!-- Accessibility Service for Real-Time App Blocking -->
+        <service
+            android:name=".service.AppBlockerAccessibilityService"
+            android:enabled="true"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/app_blocker_accessibility_config" />
+        </service>
+
+        <!-- Boot, Unlock & Package Replacement Receiver -->
         <receiver
             android:name=".receiver.BootReceiver"
-            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

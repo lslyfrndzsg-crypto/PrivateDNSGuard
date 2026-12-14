@@ -1,6 +1,7 @@
 package com.privatednsguard.worker
 
 import android.content.Context
+import android.os.UserManager
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -8,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.privatednsguard.data.repository.DnsGuardRepository
+import com.privatednsguard.receiver.WatchdogRestartReceiver
 import com.privatednsguard.service.PrivateDnsWatchdogService
 import java.util.concurrent.TimeUnit
 
@@ -17,28 +19,28 @@ class DnsHealthWorker(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
+        val userManager = applicationContext.getSystemService(Context.USER_SERVICE) as? UserManager
+        if (userManager != null && !userManager.isUserUnlocked) {
+            return Result.retry()
+        }
+
         val repository = DnsGuardRepository.getInstance(applicationContext)
         repository.refreshState()
 
         val state = repository.policyState.value
-        if (state.isGuardEnabled && !repository.isSnoozed()) {
-            // Ensure service and periodic alarm are active
-            PrivateDnsWatchdogService.start(applicationContext)
-            com.privatednsguard.receiver.WatchdogRestartReceiver.schedulePeriodicAlarm(applicationContext)
+        // Always check App Blocker service health even if DNS Guard is off
+        repository.checkAppBlockerServiceHealth()
 
-            // Verify system settings match policy
-            val activeMode = repository.readActiveSystemMode()
-            val activeSpecifier = repository.readActiveSystemSpecifier()
+        if (state.isGuardEnabled) {
+            // Re-arm the 1-minute AlarmManager monitor in case OEM cleared alarms
+            WatchdogRestartReceiver.scheduleMonitorAlarm(applicationContext)
 
-            val isMatch = (activeMode == state.targetMode) &&
-                    (state.targetMode != com.privatednsguard.data.model.DnsMode.HOSTNAME ||
-                            activeSpecifier.equals(state.targetSpecifier, ignoreCase = true))
+            // Run full check -> auto-fix -> verify -> manual-action reporting
+            repository.runMonitorCheck(triggerSource = "workmanager_health", notifyUser = true)
 
-            if (!isMatch) {
-                repository.revertToTargetPolicy(
-                    attemptedMode = activeMode.systemValue,
-                    attemptedSpecifier = activeSpecifier
-                )
+            // Resurrect foreground service if it was terminated
+            if (!PrivateDnsWatchdogService.isRunning) {
+                PrivateDnsWatchdogService.start(applicationContext, reportIfBlocked = true)
             }
         }
 

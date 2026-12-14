@@ -1,8 +1,12 @@
 package com.privatednsguard
 
 import android.app.Application
+import android.content.Context
+import android.os.UserManager
 import com.privatednsguard.data.repository.DnsGuardRepository
-import com.privatednsguard.service.PrivateDnsWatchdogService
+import com.privatednsguard.monitor.DnsMonitorNotificationHelper
+import com.privatednsguard.receiver.WatchdogRestartReceiver
+import com.privatednsguard.shizuku.ShizukuManager
 import com.privatednsguard.worker.DnsHealthWorker
 
 class PrivateDnsGuardApp : Application() {
@@ -10,20 +14,31 @@ class PrivateDnsGuardApp : Application() {
     override fun onCreate() {
         super.onCreate()
 
+        DnsMonitorNotificationHelper.ensureChannels(this)
+
+        val userManager = getSystemService(Context.USER_SERVICE) as? UserManager
+        if (userManager != null && !userManager.isUserUnlocked) {
+            // Avoid accessing credential-encrypted SharedPreferences / Room DB during Direct Boot
+            return
+        }
+
         val repository = DnsGuardRepository.getInstance(this)
         repository.refreshState()
 
         // Initialize Shizuku binder listeners
-        com.privatednsguard.shizuku.ShizukuManager.init {
+        ShizukuManager.init {
             repository.refreshState()
         }
 
-        // Schedule periodic health worker
+        // Schedule periodic backup health worker
         DnsHealthWorker.schedule(this)
 
-        // If guard was enabled, ensure watchdog service is active
+        // Ensure the 1-minute AlarmManager monitor is armed if guard is enabled.
+        // Do NOT call startForegroundService blindly here because Application.onCreate()
+        // also executes for background triggers (WorkManager, ShizukuProvider) where Android 12+
+        // blocks FGS starts. MainActivity, BootReceiver, and WatchdogRestartReceiver handle service startup.
         if (repository.policyState.value.isGuardEnabled) {
-            PrivateDnsWatchdogService.start(this)
+            WatchdogRestartReceiver.scheduleMonitorAlarm(this)
         }
     }
 }
